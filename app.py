@@ -1,8 +1,8 @@
-
 import streamlit as st
 import cv2
 import os
 import tempfile
+from pathlib import Path
 from collections import defaultdict
 from ultralytics import YOLO
 
@@ -12,16 +12,24 @@ st.set_page_config(
     layout="wide"
 )
 
-MODEL_PATH = "best.pt"
+# Load model from the same folder as app.py
+MODEL_PATH = Path(__file__).parent / "best.pt"
 
 @st.cache_resource
 def load_model():
-    return YOLO(MODEL_PATH)
+    if not MODEL_PATH.exists():
+        raise FileNotFoundError("best.pt model file not found.")
+    return YOLO(str(MODEL_PATH))
+
 
 st.title("🚦 AI-Based Crowd & Traffic Monitoring")
 st.write("Upload a video to detect and monitor people and traffic.")
 
-model = load_model()
+try:
+    model = load_model()
+except Exception as e:
+    st.error(f"Model loading failed: {e}")
+    st.stop()
 
 uploaded_video = st.file_uploader(
     "Upload a traffic or crowd video",
@@ -37,151 +45,205 @@ if uploaded_video is not None:
 
     if st.button("Start Monitoring"):
 
-        extension = os.path.splitext(uploaded_video.name)[1]
+        input_path = None
+        output_path = None
+        writer = None
 
-        with tempfile.NamedTemporaryFile(
-            delete=False, suffix=extension
-        ) as temp:
-            temp.write(uploaded_video.getbuffer())
-            input_path = temp.name
+        try:
+            extension = Path(uploaded_video.name).suffix
 
-        output_path = "/tmp/dashboard_output.mp4"
+            with tempfile.NamedTemporaryFile(
+                delete=False, suffix=extension
+            ) as temp:
+                temp.write(uploaded_video.getbuffer())
+                input_path = temp.name
 
-        cap = cv2.VideoCapture(input_path)
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        cap.release()
+            # Create a temporary output video
+            output_file = tempfile.NamedTemporaryFile(
+                delete=False, suffix=".mp4"
+            )
+            output_path = output_file.name
+            output_file.close()
 
-        if not fps or fps <= 0:
-            fps = 25
+            cap = cv2.VideoCapture(input_path)
 
-        writer = cv2.VideoWriter(
-            output_path,
-            cv2.VideoWriter_fourcc(*"mp4v"),
-            fps,
-            (width, height)
-        )
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            total_frames = int(
+                cap.get(cv2.CAP_PROP_FRAME_COUNT)
+            )
 
-        unique_objects = defaultdict(set)
-        peak_people = 0
-        peak_vehicles = 0
+            cap.release()
 
-        vehicle_names = {
-            "autorickshaw", "bicycle", "bus", "car",
-            "caravan", "motorcycle", "trailer",
-            "train", "truck", "vehicle fallback"
-        }
+            if width <= 0 or height <= 0:
+                raise ValueError("Could not read the uploaded video.")
 
-        person_id = next(
-            (i for i, n in model.names.items()
-             if n.lower() == "person"), 7
-        )
+            if not fps or fps <= 0:
+                fps = 25
 
-        rider_id = next(
-            (i for i, n in model.names.items()
-             if n.lower() == "rider"), 8
-        )
+            writer = cv2.VideoWriter(
+                output_path,
+                cv2.VideoWriter_fourcc(*"mp4v"),
+                fps,
+                (width, height)
+            )
 
-        progress = st.progress(0)
-        status = st.empty()
+            if not writer.isOpened():
+                raise RuntimeError("Could not create output video.")
 
-        results = model.track(
-            source=input_path,
-            stream=True,
-            tracker="bytetrack.yaml",
-            conf=confidence,
-            imgsz=640,
-            persist=True,
-            verbose=False
-        )
+            unique_objects = defaultdict(set)
+            peak_people = 0
+            peak_vehicles = 0
 
-        total_frames = int(
-            cv2.VideoCapture(input_path).get(cv2.CAP_PROP_FRAME_COUNT)
-        )
+            vehicle_names = {
+                "autorickshaw", "bicycle", "bus", "car",
+                "caravan", "motorcycle", "trailer",
+                "train", "truck", "vehicle fallback"
+            }
 
-        frame_number = 0
+            person_id = next(
+                (i for i, n in model.names.items()
+                 if n.lower() == "person"), 7
+            )
 
-        for result in results:
+            rider_id = next(
+                (i for i, n in model.names.items()
+                 if n.lower() == "rider"), 8
+            )
 
-            frame_number += 1
+            progress = st.progress(0)
+            status = st.empty()
 
-            if result.boxes is not None:
-                classes = result.boxes.cls.int().cpu().tolist()
+            results = model.track(
+                source=input_path,
+                stream=True,
+                tracker="bytetrack.yaml",
+                conf=confidence,
+                imgsz=640,
+                persist=True,
+                verbose=False,
+                project="/tmp/yolo_tracking",
+                name="dashboard",
+                exist_ok=True
+            )
 
-                if result.boxes.id is not None:
-                    track_ids = result.boxes.id.int().cpu().tolist()
+            frame_number = 0
 
-                    for class_id, track_id in zip(classes, track_ids):
-                        unique_objects[class_id].add(track_id)
+            for result in results:
+                frame_number += 1
 
-                current_people = sum(
-                    c == person_id for c in classes
+                if result.boxes is not None:
+                    classes = result.boxes.cls.int().cpu().tolist()
+
+                    if result.boxes.id is not None:
+                        track_ids = (
+                            result.boxes.id.int().cpu().tolist()
+                        )
+
+                        for class_id, track_id in zip(
+                            classes, track_ids
+                        ):
+                            unique_objects[class_id].add(track_id)
+
+                    current_people = sum(
+                        c == person_id for c in classes
+                    )
+
+                    current_vehicles = sum(
+                        model.names[c].lower() in vehicle_names
+                        for c in classes
+                    )
+
+                    peak_people = max(
+                        peak_people, current_people
+                    )
+                    peak_vehicles = max(
+                        peak_vehicles, current_vehicles
+                    )
+
+                annotated_frame = result.plot()
+                writer.write(annotated_frame)
+
+                if total_frames > 0:
+                    progress.progress(
+                        min(frame_number / total_frames, 1.0)
+                    )
+
+                status.write(
+                    f"Processing frame {frame_number}..."
                 )
 
-                current_vehicles = sum(
-                    model.names[c].lower() in vehicle_names
-                    for c in classes
-                )
+            writer.release()
+            writer = None
 
-                peak_people = max(peak_people, current_people)
-                peak_vehicles = max(peak_vehicles, current_vehicles)
+            if not os.path.exists(output_path):
+                raise RuntimeError("Output video was not created.")
 
-            annotated_frame = result.plot()
-            writer.write(annotated_frame)
+            if os.path.getsize(output_path) == 0:
+                raise RuntimeError("Output video is empty.")
 
-            if total_frames > 0:
-                progress.progress(
-                    min(frame_number / total_frames, 1.0)
-                )
+            st.success("Video monitoring completed!")
 
-            status.write(f"Processing frame {frame_number}...")
+            people_count = len(unique_objects[person_id])
+            rider_count = len(unique_objects[rider_id])
 
-        writer.release()
-        os.remove(input_path)
+            vehicle_count = sum(
+                len(unique_objects[class_id])
+                for class_id, name in model.names.items()
+                if name.lower() in vehicle_names
+            )
 
-        st.success("Video monitoring completed!")
+            st.subheader("Monitoring Results")
 
-        people_count = len(unique_objects[person_id])
-        rider_count = len(unique_objects[rider_id])
+            col1, col2 = st.columns(2)
+            col1.metric("Unique People Tracked", people_count)
+            col2.metric("Unique Vehicles Tracked", vehicle_count)
 
-        vehicle_count = sum(
-            len(unique_objects[class_id])
-            for class_id, name in model.names.items()
-            if name.lower() in vehicle_names
-        )
+            col3, col4 = st.columns(2)
+            col3.metric("Peak People in One Frame", peak_people)
+            col4.metric("Peak Vehicles in One Frame", peak_vehicles)
 
-        st.subheader("Monitoring Results")
+            st.metric("Unique Riders Tracked", rider_count)
 
-        col1, col2 = st.columns(2)
+            st.subheader("Object Detection Report")
 
-        col1.metric("Unique People Tracked", people_count)
-        col2.metric("Unique Vehicles Tracked", vehicle_count)
+            report = {
+                name: len(unique_objects[class_id])
+                for class_id, name in model.names.items()
+            }
 
-        col3, col4 = st.columns(2)
+            st.dataframe(
+                {
+                    "Object Class": list(report.keys()),
+                    "Unique Tracked IDs": list(report.values())
+                },
+                use_container_width=True
+            )
 
-        col3.metric("Peak People in One Frame", peak_people)
-        col4.metric("Peak Vehicles in One Frame", peak_vehicles)
+            st.subheader("Processed Video")
 
-        st.subheader("Object Detection Report")
+            with open(output_path, "rb") as video_file:
+                video_bytes = video_file.read()
 
-        report = {
-            name: len(unique_objects[class_id])
-            for class_id, name in model.names.items()
-        }
+            st.video(video_bytes)
 
-        st.dataframe(
-            {"Object Class": list(report.keys()),
-             "Unique Tracked IDs": list(report.values())},
-            use_container_width=True
-        )
+            st.download_button(
+                "Download Processed Video",
+                data=video_bytes,
+                file_name="crowd_traffic_monitoring.mp4",
+                mime="video/mp4"
+            )
 
-        st.subheader("Processed Video")
-        st.video(output_path)
+        except Exception as e:
+            st.error(f"Monitoring failed: {e}")
 
-        st.download_button(
-            "Download Processed Video",
-            data=open(output_path, "rb").read(),
-            file_name="crowd_traffic_monitoring.mp4",
-            mime="video/mp4"
-        )
+        finally:
+            if writer is not None:
+                writer.release()
+
+            if input_path and os.path.exists(input_path):
+                os.remove(input_path)
+
+            if output_path and os.path.exists(output_path):
+                os.remove(output_path)
