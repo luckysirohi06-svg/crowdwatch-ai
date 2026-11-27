@@ -12,7 +12,7 @@ st.set_page_config(
     layout="wide"
 )
 
-MODEL_PATH = "/content/drive/MyDrive/Crowd_Project_Results/crowd_monitoring_yolov8/weights/best.pt"
+MODEL_PATH = "best.pt"
 
 @st.cache_resource
 def load_model():
@@ -45,7 +45,7 @@ if uploaded_video is not None:
             temp.write(uploaded_video.getbuffer())
             input_path = temp.name
 
-        output_path = "/content/dashboard_output.mp4"
+        output_path = "/tmp/dashboard_output.mp4"
 
         cap = cv2.VideoCapture(input_path)
         fps = cap.get(cv2.CAP_PROP_FPS)
