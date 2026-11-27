@@ -7,7 +7,7 @@ from collections import defaultdict
 from ultralytics import YOLO
 
 st.set_page_config(
-    page_title="Crowd & Traffic Monitoring",
+    page_title="CrowdWatch AI",
     page_icon="🚦",
     layout="wide"
 )
@@ -22,7 +22,7 @@ def load_model():
     return YOLO(str(MODEL_PATH))
 
 
-st.title("🚦 AI-Based Crowd & Traffic Monitoring")
+st.title("🚦CrowdWatch AI")
 st.write("Upload a video to detect and monitor people and traffic.")
 
 try:
