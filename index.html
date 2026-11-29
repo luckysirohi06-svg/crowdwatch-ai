@@ -106,5 +106,15 @@
     </div>
 
   </div>
+
+<script>
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("./sw.js")
+        .then(() => console.log("CrowdWatch AI PWA ready"))
+        .catch((error) => console.error("PWA error:", error));
+    });
+  }
+</script>
 </body>
 </html>
